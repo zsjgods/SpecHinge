@@ -1,0 +1,11 @@
+__pycache__/
+/data/
+/weights/
+/runs/
+/main.py
+/feeders/
+/graph/
+/model/hypergcn_base.py
+*.pt
+*.npz
+*.zip
