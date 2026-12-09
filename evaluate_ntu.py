@@ -11,7 +11,7 @@ import yaml
 
 from model.hypergcn_spectral_fusion import Model
 from ntu_protocols import PROTOCOLS, STREAMS, config_path
-from train_h2 import NtuFeeder
+from train_h2 import NtuFeeder, init_seed
 
 
 def summarize(logits, labels):
@@ -25,6 +25,7 @@ def summarize(logits, labels):
 
 @torch.inference_mode()
 def run_stream(args, name):
+    init_seed(1)
     config = yaml.safe_load(config_path(args.protocol, name).read_text(encoding='utf-8'))
     base = yaml.safe_load(Path(config['base_configs'][args.protocol]).read_text(encoding='utf-8'))
     feeder_args = base['test_feeder_args']
