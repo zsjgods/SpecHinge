@@ -16,17 +16,15 @@ from tqdm import tqdm
 import yaml
 
 from feeders.feeder_ntu import Feeder
-from main import DivergenceLoss, init_seed
-from model.hypergcn_h2 import Model, label_aware_infonce
+from model.hypergcn_spectral_fusion import Model, label_aware_infonce
 
 
-FUSION_VARIANTS = {
-    'spectral-fixed': ('physical', False, False),
-    'spectral-dynamic': ('dynamic', False, False),
-    'spectral-prototype': ('dynamic', True, False),
-    'spectral-local': ('dynamic', False, True),
-    'spectral-combined': ('dynamic', True, True),
-}
+def init_seed(seed):
+    torch.cuda.manual_seed_all(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+    torch.backends.cudnn.benchmark = True
 
 
 class NtuFeeder(Feeder):
@@ -119,23 +117,6 @@ def cosine_update_rate(base_lr, min_lr, epochs, warmup_epochs, updates_per_epoch
     return rate_at
 
 
-@torch.no_grad()
-def initialize_path_tree(model, training_dataset, test_transforms, arguments, settings, optimizer, device):
-    if isinstance(training_dataset, Subset):
-        source, available = training_dataset.dataset, np.asarray(training_dataset.indices)
-    else:
-        source, available = training_dataset, np.arange(len(training_dataset))
-    sample_count = min(len(available), settings['prototype_init_samples'])
-    indices = np.sort(np.random.default_rng(arguments.seed).choice(available, sample_count, replace=False))
-    data = SharedFeeder(source, **test_transforms)
-    loader = DataLoader(Subset(data, indices), batch_size=arguments.micro_batch_size,
-                        num_workers=min(arguments.workers, 2), shuffle=False)
-    model.eval()
-    with torch.random.fork_rng(devices=[device]):
-        embeddings = [model.semantic_embeddings(batch.to(device, dtype=torch.float32)) for batch, _, _ in loader]
-    return model.prototypes.initialize_from_features(torch.cat(embeddings), optimizer)
-
-
 def cache_local_gradients(model, batches, labels, forward, device, amp):
     # Recompute one microbatch at a time, but form InfoNCE over the entire batch.
     running = [(buffer, buffer.clone()) for name, buffer in model.named_buffers()
@@ -156,19 +137,13 @@ def cache_local_gradients(model, batches, labels, forward, device, amp):
     return loss.detach(), tuple(zip(first_grad.split(sizes), second_grad.split(sizes)))
 
 
-def train_epoch(model, loader, optimizer, criterion, hyper_loss, settings, epoch, device, amp, micro_batch_size=None,
+def train_epoch(model, loader, optimizer, criterion, settings, epoch, device, amp, micro_batch_size=None,
                 rate_at_update=None):
     model.train()
-    prototype_weight = settings['gamma_proto'] * ramp(epoch, settings['proto_start'], settings['proto_ramp'])
     local_weight = settings['mu_local'] * ramp(epoch, settings['local_start'], settings['local_ramp'])
-    use_prototypes = model.prototypes is not None and prototype_weight > 0
-    use_local = model.local_head is not None and local_weight > 0
-    use_path_statistics = use_prototypes and hasattr(model.prototypes, 'initialize_from_features')
-    use_soft_statistics = use_path_statistics and hasattr(model.prototypes, 'epoch_statistics')
-    if use_soft_statistics:
-        model.prototypes.reset_epoch_statistics()
-    forward = dict(use_prototypes=use_prototypes, use_local=use_local)
-    totals = torch.zeros(8, device=device, dtype=torch.float64)
+    use_local = local_weight > 0
+    forward = dict(use_local=use_local)
+    totals = torch.zeros(6, device=device, dtype=torch.float64)
     samples, updates = 0, 0
     first_update = (epoch - 1) * len(loader) if rate_at_update is not None else 0
     torch.cuda.reset_peak_memory_stats(device)
@@ -180,18 +155,15 @@ def train_epoch(model, loader, optimizer, criterion, hyper_loss, settings, epoch
         batches = tuple(zip(batch.split(micro), labels.split(micro)))
         cached_local, view_gradients = (cache_local_gradients(model, batches, labels, forward, device, amp)
                                         if use_local and len(batches) > 1 else (None, None))
-        semantics, prototype_losses, paths, memberships = [], [], [], []
         for index, (data, target) in enumerate(batches):
             share = len(target) / len(labels)
             with torch.autocast('cuda', dtype=torch.bfloat16, enabled=amp):
                 output = model(data, labels=target, **forward)
-                scores, joints = output[:2]
+                scores = output[0]
                 aux = output[2] if len(output) == 3 else {}
                 ce = criterion(scores, target)
-                divergence = hyper_loss(joints) if joints[0].size(0) > 1 else ce.new_zeros(())
-                proto = aux['l_proto'].mean() if use_prototypes else ce.new_zeros(())
                 local = aux['l_local'] if use_local else ce.new_zeros(())
-                objective = (ce + divergence + prototype_weight * proto) * share
+                objective = ce * share
             if view_gradients is None:
                 objective = objective + local_weight * local * share
             else:
@@ -200,18 +172,11 @@ def train_epoch(model, loader, optimizer, criterion, hyper_loss, settings, epoch
                 objective = objective + local_weight * replay
                 local = cached_local
             objective.backward()
-            if use_prototypes:
-                semantics.append(aux['z_sem'].detach())
-                prototype_losses.append(aux['l_proto'].detach())
-                if use_path_statistics:
-                    paths.append(aux['pos_paths'].detach())
-                if use_soft_statistics:
-                    memberships.append(tuple(level.detach() for level in aux['prototype_memberships']))
-            loss = ce + divergence + prototype_weight * proto + local_weight * local
-            values = [loss, ce, divergence, proto, local, (scores.argmax(1) == target).float().mean(),
+            loss = ce + local_weight * local
+            values = [loss, ce, local, (scores.argmax(1) == target).float().mean(),
                       aux.get('gate_mean', ce.new_zeros(()))]
-            totals[:5] += torch.stack([value.detach().double() for value in values[:5]]) * len(target)
-            totals[6:] += torch.stack([value.detach().double() for value in values[5:]]) * len(target)
+            totals[:3] += torch.stack([value.detach().double() for value in values[:3]]) * len(target)
+            totals[4:] += torch.stack([value.detach().double() for value in values[3:]]) * len(target)
             del output, aux, objective
         gradients = [parameter.grad for parameter in model.parameters() if parameter.grad is not None]
         gradient = nn.utils.get_total_norm(gradients, error_if_nonfinite=True)
@@ -222,30 +187,20 @@ def train_epoch(model, loader, optimizer, criterion, hyper_loss, settings, epoch
             for group in optimizer.param_groups:
                 group['lr'] = rate
         optimizer.step()
-        if use_prototypes:
-            path_arguments = (torch.cat(paths),) if use_path_statistics else ()
-            if use_soft_statistics:
-                path_arguments += (tuple(torch.cat(levels) for levels in zip(*memberships)),)
-            model.prototypes.observe(torch.cat(semantics), torch.cat(prototype_losses), *path_arguments)
-        totals[5] += gradient.detach().double() * len(labels)
+        totals[3] += gradient.detach().double() * len(labels)
         samples += len(labels)
         updates += 1
     if not samples:
         raise ValueError('Training partition is smaller than one batch')
-    summary = dict(zip(('loss', 'ce', 'hyper_joint_loss', 'proto_loss', 'local_loss', 'gradient_norm',
+    summary = dict(zip(('loss', 'ce', 'local_loss', 'gradient_norm',
                         'train_top1', 'gate_mean'), (totals / samples).tolist()))
     summary.update(seconds=time.perf_counter() - start, samples=samples, optimizer_updates=updates,
                    peak_memory_mib=torch.cuda.max_memory_allocated(device) / 2**20,
-                   proto_weight=prototype_weight if use_prototypes else 0, local_weight=local_weight if use_local else 0)
+                   local_weight=local_weight if use_local else 0)
     if rate_at_update is not None:
         summary['learning_rate_last'] = rate_at_update(first_update + updates - 1)
         summary['learning_rate_end'] = rate_at_update(first_update + updates)
-    if hasattr(model, 'spectral_topology') and model.feedback:
-        summary['feedback_scale'] = model.feedback_scale.detach().item()
-    if use_soft_statistics:
-        summary['prototype_routing'] = model.prototypes.epoch_statistics()
-    if use_prototypes and settings['rect_interval'] and epoch % settings['rect_interval'] == 0:
-        summary['rectification'] = model.prototypes.rectify(optimizer)
+    summary['feedback_scale'] = model.feedback_scale.detach().item()
     return summary
 
 
@@ -298,38 +253,8 @@ def write_metrics(directory, record):
         stream.write(line + '\n')
 
 
-def set_variant(h2, variant):
-    spectral, proto, local = (h2[section] for section in ('spectral', 'prototypes', 'local'))
-    if variant in FUSION_VARIANTS:
-        topology, use_prototypes, use_local = FUSION_VARIANTS[variant]
-        spectral.update(enabled=True, topology=topology, feedback=True)
-        proto['enabled'] = use_prototypes
-        local['enabled'] = use_local
-        return
-    if variant in {'baseline', 'proto-only', 'no-spectrum'}:
-        spectral.update(enabled=False, feedback=False)
-    if variant in {'baseline', 'spectral-only'}:
-        proto['enabled'] = False
-    if variant in {'baseline', 'spectral-only', 'proto-only', 'no-local', 'low-only', 'high-only', 'flat-tree'}:
-        local['enabled'] = False
-    if variant == 'aux-only':
-        spectral['feedback'] = False
-    if variant in {'feedback', 'spectral-only', 'fixed-gate'}:
-        spectral['feedback'] = True
-    if variant == 'paper-negatives':
-        proto['negative_mode'] = 'paper'
-    if variant == 'fixed-gate':
-        spectral['adaptive_gate'] = False
-    if variant in {'low-only', 'high-only'}:
-        spectral['band'] = variant.split('-')[0]
-    if variant == 'flat-tree':
-        proto['sizes'] = proto['sizes'][-1:]
-    if variant == 'plain-infonce':
-        local['mask_same_class'] = False
-
-
 def main():
-    parser = argparse.ArgumentParser(description='Train Hyper-GCN with HyperDepth auxiliary objectives')
+    parser = argparse.ArgumentParser(description='Train SpecHinge on the NTU skeleton')
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--protocol', choices=('ntu60-xsub', 'ntu60-xview', 'ntu120-xsub', 'ntu120-xset'),
                         default='ntu60-xsub')
@@ -345,56 +270,30 @@ def main():
     parser.add_argument('--epochs', type=int)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--amp', action='store_true', help='Use CUDA bfloat16 autocast')
-    parser.add_argument('--smoke', action='store_true', help='Verify both losses and correction on a few real clips')
-    parser.add_argument('--variant', choices=('full', 'feedback', 'baseline', 'proto-only', 'spectral-only',
-                        'no-spectrum', 'no-local', 'aux-only', 'no-rectification', 'unit-weights', 'paper-negatives',
-                        'fixed-gate', 'low-only', 'high-only', 'flat-tree', 'plain-infonce', *FUSION_VARIANTS))
+    parser.add_argument('--smoke', action='store_true', help='Verify both losses on a few real clips')
     args = parser.parse_args()
     settings = yaml.safe_load(args.config.read_text())
-    args.variant = args.variant or settings.get('default_variant', 'full')
-    architecture = settings.get('architecture', 'h2')
-    if architecture == 'spectral_fusion':
-        from model.hypergcn_spectral_fusion import Model as ModelClass
-
-        if args.variant not in FUSION_VARIANTS and args.variant != 'baseline':
-            parser.error('The spectral fusion configuration supports baseline and the spectral-* ablations')
-    elif architecture == 'h2':
-        ModelClass = Model
-        if args.variant in FUSION_VARIANTS:
-            parser.error('The spectral-* ablations require the spectral fusion configuration')
-    else:
-        parser.error(f'Unknown architecture: {architecture}')
     h2 = settings['h2']
     training = settings['training']
     lr_schedule = training.get('lr_schedule', 'step')
     if lr_schedule not in ('step', 'cosine'):
         parser.error('Expected training.lr_schedule to be step or cosine')
-    set_variant(h2, args.variant)
     if args.smoke:
-        smoke_batch_size = 2
-        if architecture == 'spectral_fusion' and h2['prototypes']['enabled']:
-            smoke_batch_size = max(smoke_batch_size, h2['prototypes']['sizes'][-1] // 2 + 2)
-        args.batch_size = args.batch_size or smoke_batch_size
+        args.batch_size = args.batch_size or 2
         args.test_batch_size, args.workers = args.test_batch_size or 2, 0
         args.epochs = args.epochs or 1
-        training.update(proto_start=0, local_start=0, proto_ramp=1, local_ramp=1)
-        if training['rect_interval']:
-            training['rect_interval'] = 1
+        training.update(local_start=0, local_ramp=1)
     config = yaml.safe_load(Path(settings['base_configs'][args.protocol]).read_text())
     if args.batch_size is None:
         args.batch_size = config['batch_size']
     if args.micro_batch_size is None:
-        args.micro_batch_size = min(args.batch_size, 32)
+        args.micro_batch_size = args.batch_size
     if not 1 <= args.micro_batch_size <= args.batch_size:
         parser.error('Expected 1 <= --micro-batch-size <= --batch-size')
     if args.test_batch_size is None:
         args.test_batch_size = config['test_batch_size']
     if args.workers is None:
         args.workers = config.get('num_worker', 4)
-    if args.variant == 'no-rectification':
-        training['rect_interval'] = 0
-    if args.variant == 'unit-weights':
-        h2['spectral']['edge_weights'] = 'unit'
     directory = args.work_dir
     directory.mkdir(parents=True, exist_ok=True)
     latest = directory / 'latest.pt'
@@ -406,14 +305,11 @@ def main():
     device = torch.device('cuda', args.device)
     torch.cuda.set_device(device)
     init_seed(args.seed)
-    model = ModelClass(h2=h2, **config['model_args']).to(device)
-    if architecture == 'spectral_fusion':
-        # Auxiliary parameter initialization must not change the loader RNG across ablations.
-        init_seed(args.seed)
+    model = Model(h2=h2, **config['model_args']).to(device)
+    init_seed(args.seed)
     optimizer = torch.optim.SGD(model.parameters(), lr=config['base_lr'], momentum=0.9,
                                 nesterov=config['nesterov'], weight_decay=config['weight_decay'])
     criterion = nn.CrossEntropyLoss(label_smoothing=0.1).to(device)
-    hyper_loss = DivergenceLoss().to(device)
     train, validation = partition(config, training, args, directory)
     test = None
     if args.selection == 'original':
@@ -425,7 +321,7 @@ def main():
     if epochs < 1:
         parser.error('At least one training epoch is required')
     start_epoch, best_score, best_epoch = 1, -math.inf, 0
-    identity = dict(settings=settings, protocol=args.protocol, seed=args.seed, variant=args.variant, workers=args.workers,
+    identity = dict(settings=settings, protocol=args.protocol, seed=args.seed, workers=args.workers,
                     batch_size=args.batch_size, micro_batch_size=args.micro_batch_size, test_batch_size=args.test_batch_size,
                     amp=args.amp, smoke=args.smoke,
                     selection=args.selection, base=config)
@@ -453,13 +349,12 @@ def main():
         torch.cuda.set_rng_state(state['cuda_rng'], device)
     else:
         (directory / 'config.yaml').write_text(yaml.safe_dump(identity, sort_keys=False))
-        write_metrics(directory, dict(event='config', variant=args.variant,
+        write_metrics(directory, dict(event='config',
                                       parameters=sum(p.numel() for p in model.parameters() if p.requires_grad),
                                       train_samples=len(train.dataset),
                                       batch_size=args.batch_size, micro_batch_size=args.micro_batch_size,
                                       selection=args.selection,
                                       bone_edge=getattr(model, 'bone_edge', None) is not None,
-                                      prototypes=model.prototypes is not None,
                                       local_contrast=model.local_head is not None,
                                       validation_samples=len(validation.dataset) if validation is not None else 0))
 
@@ -472,13 +367,8 @@ def main():
             rate = rate_at_update((epoch - 1) * len(train))
         for group in optimizer.param_groups:
             group['lr'] = rate
-        tree = model.prototypes
-        if (hasattr(tree, 'initialize_from_features') and epoch > training['proto_start']
-                and training['gamma_proto'] > 0 and not tree.initialized.item()):
-            report = initialize_path_tree(model, train.dataset, config['test_feeder_args'], args, training, optimizer, device)
-            write_metrics(directory, dict(event='prototype_init', epoch=epoch, levels=report))
         print(f'Training epoch: {epoch}', flush=True)
-        summary = train_epoch(model, train, optimizer, criterion, hyper_loss, training, epoch, device, args.amp,
+        summary = train_epoch(model, train, optimizer, criterion, training, epoch, device, args.amp,
                               args.micro_batch_size, rate_at_update)
         print(f"Mean training loss: {summary['loss']:.4f}. Mean training acc: {100 * summary['train_top1']:.2f}%.",
               flush=True)

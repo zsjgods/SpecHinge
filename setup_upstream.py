@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 
 
 UPSTREAM_FILES = (
-    'main.py',
     'feeders/bone_pairs.py',
     'feeders/feeder_ntu.py',
     'feeders/tools.py',

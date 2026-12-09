@@ -1,13 +1,23 @@
 # SpecHinge
 
-SpecHinge adds dual-band graph filtering and hinge-aware bone-edge message passing to a skeleton action recognition backbone. This release covers NTU RGB+D 60 and NTU RGB+D 120 and provides the four selected checkpoints for each official protocol.
+**Dual-band graph filtering and hinge-aware edge messages for skeleton-based action recognition**
 
-| Dataset | Protocol | Joint | Bone | Joint motion | Bone motion |
-| --- | --- | --- | --- | --- | --- |
-| NTU RGB+D 60 | X-Sub | ✓ | ✓ | ✓ | ✓ |
-| NTU RGB+D 60 | X-View | ✓ | ✓ | ✓ | ✓ |
-| NTU RGB+D 120 | X-Sub | ✓ | ✓ | ✓ | ✓ |
-| NTU RGB+D 120 | X-Set | ✓ | ✓ | ✓ | ✓ |
+Maintained by [@zsjgods](https://github.com/zsjgods).
+
+SpecHinge refines intermediate joint features using two residual branches. The spectral branch adaptively combines a graph heat-filter response and its high-frequency residual. The bone-edge branch passes ordered messages from adjacent bones to directed hinge chords and aggregates the updated messages back to joints. A high-pass contrastive objective is used during training.
+
+## NTU checkpoints and results
+
+Download the [NTU release](https://github.com/zsjgods/SpecHinge/releases/tag/v1.0.0-ntu) for the source archive and checkpoints. Each protocol includes the selected Joint, Bone, Joint Motion, and Bone Motion checkpoints.
+
+| Dataset | Protocol | Four-stream Top-1 (%) | Four-stream Top-5 (%) |
+| --- | --- | ---: | ---: |
+| NTU RGB+D 60 | X-Sub | 93.0 | 98.9 |
+| NTU RGB+D 60 | X-View | 97.2 | 99.6 |
+| NTU RGB+D 120 | X-Sub | 90.6 | 98.6 |
+| NTU RGB+D 120 | X-Set | 91.6 | 98.4 |
+
+The [checkpoint manifest](ntu_checkpoints.json) records exact scores, selected epochs, fusion weights, and SHA-256 hashes.
 
 ## Setup
 
@@ -21,7 +31,7 @@ git -C ../Hyper-GCN checkout cefe70b9c62ab825722cc8ece3fa26ecf5c334a1
 python setup_upstream.py ../Hyper-GCN
 ```
 
-The setup command prepares local dependencies from your separate Hyper-GCN checkout. It patches a local copy of the backbone to expose block-six features and topology. The upstream sources remain subject to their authors' terms.
+The setup command prepares local dependencies from your separate Hyper-GCN checkout. It patches a local copy of the backbone to expose block-six features and topology. SpecHinge uses the 25 physical joints. The upstream sources remain subject to their authors' terms.
 
 Obtain NTU RGB+D under its [dataset access terms](https://github.com/shahroudy/NTURGB-D) and prepare the cleaned official train/test splits in the [upstream NTU format](https://github.com/6UOOON9/Hyper-GCN#data-preparation). Place the resulting archives at these paths.
 
