@@ -4,7 +4,7 @@ __pycache__/
 /runs/
 /feeders/
 /graph/
-/model/hypergcn_base.py
+/model/spechinge_backbone.py
 *.pt
 *.npz
 *.zip

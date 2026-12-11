@@ -16,7 +16,7 @@ from tqdm import tqdm
 import yaml
 
 from feeders.feeder_ntu import Feeder
-from model.hypergcn_spectral_fusion import Model, label_aware_infonce
+from model.spechinge import SpecHinge, label_aware_infonce
 
 
 def init_seed(seed):
@@ -305,7 +305,7 @@ def main():
     device = torch.device('cuda', args.device)
     torch.cuda.set_device(device)
     init_seed(args.seed)
-    model = Model(h2=h2, **config['model_args']).to(device)
+    model = SpecHinge(h2=h2, **config['model_args']).to(device)
     init_seed(args.seed)
     optimizer = torch.optim.SGD(model.parameters(), lr=config['base_lr'], momentum=0.9,
                                 nesterov=config['nesterov'], weight_decay=config['weight_decay'])

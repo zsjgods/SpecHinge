@@ -26,12 +26,12 @@ Use Linux, Python 3.10, and a PyTorch build compatible with your GPU and CUDA dr
 ```bash
 python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu128
 python -m pip install -r requirements.txt
-git clone https://github.com/6UOOON9/Hyper-GCN.git ../Hyper-GCN
-git -C ../Hyper-GCN checkout cefe70b9c62ab825722cc8ece3fa26ecf5c334a1
-python setup_upstream.py ../Hyper-GCN
+git clone https://github.com/6UOOON9/Hyper-GCN.git ../spechinge-deps
+git -C ../spechinge-deps checkout cefe70b9c62ab825722cc8ece3fa26ecf5c334a1
+python setup_upstream.py ../spechinge-deps
 ```
 
-The setup command prepares local dependencies from your separate Hyper-GCN checkout. It patches a local copy of the backbone to expose block-six features and topology. SpecHinge uses the 25 physical joints. The upstream sources remain subject to their authors' terms.
+The released models use `model.spechinge.SpecHinge`. The setup command prepares the NTU loader and patches a local copy of the upstream backbone to expose block-six features and topology. SpecHinge uses the 25 physical joints. The upstream sources remain subject to their authors' terms. If you have an older checkout, run the setup command again to generate `model/spechinge_backbone.py`.
 
 Obtain NTU RGB+D under its [dataset access terms](https://github.com/shahroudy/NTURGB-D) and prepare the cleaned official train/test splits in the [upstream NTU format](https://github.com/6UOOON9/Hyper-GCN#data-preparation). Place the resulting archives at these paths.
 

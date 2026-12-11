@@ -9,7 +9,7 @@ import torch
 from torch.utils.data import DataLoader, Subset
 import yaml
 
-from model.hypergcn_spectral_fusion import Model
+from model.spechinge import SpecHinge
 from ntu_protocols import PROTOCOLS, STREAMS, config_path
 from train_h2 import NtuFeeder, init_seed
 
@@ -37,7 +37,7 @@ def run_stream(args, name):
     loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=args.workers)
 
     checkpoint = args.weights / args.protocol / name / 'best.pt'
-    model = Model(h2=config['h2'], **base['model_args']).to(args.device)
+    model = SpecHinge(h2=config['h2'], **base['model_args']).to(args.device)
     model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True))
     model.eval()
     logits, labels, indices = [], [], []

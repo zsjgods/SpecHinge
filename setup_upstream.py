@@ -1,4 +1,4 @@
-"""Prepare the NTU dependencies from a separate upstream Hyper-GCN checkout."""
+"""Prepare the SpecHinge NTU dependencies from the pinned upstream checkout."""
 
 import argparse
 from pathlib import Path
@@ -14,31 +14,31 @@ UPSTREAM_FILES = (
     'feeders/tools.py',
     'graph/ntu_rgb_d.py',
     'graph/tools.py',
-    'model/hypergcn_base.py',
 )
+UPSTREAM_BACKBONE = 'model/hypergcn_base.py'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('upstream', type=Path, help='Path to the original Hyper-GCN checkout')
+    parser.add_argument('upstream', type=Path, help='Path to the pinned upstream checkout')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     upstream = args.upstream.resolve()
-    missing = [name for name in UPSTREAM_FILES if not (upstream / name).is_file()]
+    missing = [name for name in (*UPSTREAM_FILES, UPSTREAM_BACKBONE) if not (upstream / name).is_file()]
     if missing:
         parser.error(f'Missing upstream files: {", ".join(missing)}')
 
     with TemporaryDirectory() as temporary:
-        backbone = Path(temporary) / 'hypergcn_base.py'
-        shutil.copyfile(upstream / 'model/hypergcn_base.py', backbone)
+        backbone = Path(temporary) / 'spechinge_backbone.py'
+        shutil.copyfile(upstream / UPSTREAM_BACKBONE, backbone)
         subprocess.run([sys.executable, str(root / 'patch_h2_backbone.py'), str(backbone)], check=True)
         for name in UPSTREAM_FILES:
             destination = root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            source = backbone if name.startswith('model/') else upstream / name
-            shutil.copyfile(source, destination)
+            shutil.copyfile(upstream / name, destination)
+        shutil.copyfile(backbone, root / 'model' / backbone.name)
 
-    # Hyper-GCN resolves graph.ntu_rgb_d.Graph via attribute lookup on the graph package.
+    # The backbone resolves graph.ntu_rgb_d.Graph through the graph package.
     (root / 'graph/__init__.py').write_text('from . import ntu_rgb_d\n', encoding='utf-8')
 
 

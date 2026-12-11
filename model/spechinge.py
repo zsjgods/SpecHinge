@@ -4,7 +4,7 @@ from torch.nn import functional as F
 
 from .h2_bone_edge import BoneEdgeResidual
 from .h2_spectral import DecoupledSpectralEncoder, SpectralTopologyAdapter
-from .hypergcn_base import Model as BaseModel
+from .spechinge_backbone import Model as Backbone
 
 
 def clip_mean(features, valid_actors):
@@ -44,7 +44,7 @@ class HighFrequencyHead(nn.Module):
         return F.normalize(self.project(torch.cat((pooled, energy), dim=-1)).float(), dim=-1)
 
 
-class Model(BaseModel):
+class SpecHinge(Backbone):
     def __init__(self, h2, **backbone):
         super().__init__(hyper_joints=0, graph_args={'labeling_mode': 'virtual_ensemble'}, **backbone)
         if self.num_point != 25:
