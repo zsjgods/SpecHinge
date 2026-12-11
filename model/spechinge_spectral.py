@@ -5,31 +5,6 @@ from torch import nn
 from torch.nn import functional as F
 
 
-class SpectralTopologyAdapter(nn.Module):
-    def __init__(self, edge_weights='softplus', eps=1e-6):
-        super().__init__()
-        if edge_weights not in {'softplus', 'unit'}:
-            raise ValueError(f'Unknown spectral edge weights: {edge_weights}')
-        self.edge_weights = edge_weights
-        self.eps = eps
-
-    def forward(self, incidence, signed_weight, real_joints):
-        # The last rows and columns correspond to virtual joints and edge centers.
-        with torch.autocast(incidence.device.type, enabled=False):
-            incidence = incidence[..., :real_joints, :real_joints].float().mean(1)
-            incidence = incidence / incidence.sum(-1, keepdim=True).clamp_min(self.eps)
-            weights = signed_weight[..., :real_joints].float()
-            weights = (F.softplus(weights).mean(1) + self.eps if self.edge_weights == 'softplus'
-                       else torch.ones_like(weights[:, 0]))
-            edge_degree = incidence.sum(-2).clamp_min(self.eps)
-            node_degree = (incidence * weights[:, None]).sum(-1).clamp_min(self.eps)
-            normalized = incidence * node_degree.rsqrt().unsqueeze(-1)
-            normalized = normalized * (weights / edge_degree).sqrt().unsqueeze(-2)
-            similarity = normalized @ normalized.transpose(-1, -2)
-            identity = torch.eye(real_joints, device=incidence.device, dtype=similarity.dtype)
-            return identity - (similarity + similarity.transpose(-1, -2)) * 0.5
-
-
 class DecoupledSpectralEncoder(nn.Module):
     def __init__(self, channels, beta=0.7, order=4, quadrature_points=128, adaptive_gate=True):
         super().__init__()

@@ -19,8 +19,8 @@ def _ntu_edges():
         neighbors[child].append(parent)
     paths = [(left, center, right) for center, adjacent in enumerate(neighbors)
              for left, right in combinations(sorted(adjacent), 2)]
-    if len(bones) != 24 or len(paths) != 29 or ntu_pairs.count((_ROOT + 1, _ROOT + 1)) != 1:
-        raise ValueError('Expected 24 NTU bones, 29 hinge paths and the J21 root')
+    if len(bones) != 24 or ntu_pairs.count((_ROOT + 1, _ROOT + 1)) != 1:
+        raise ValueError('Expected 24 NTU bones and the J21 root')
     directed_bones = bones + [(child, parent) for parent, child in bones]
     directed_paths = paths + [(right, center, left) for left, center, right in paths]
     directed_edges = directed_bones + [(start, end) for start, _, end in directed_paths]
@@ -37,14 +37,13 @@ def _endpoint_mean(endpoints):
 class BoneEdgeResidual(nn.Module):
     """Lift NTU joints to directed bones and hinge chords, then return messages to the joints."""
 
-    def __init__(self, channels: int, hidden: int = 32, bone: bool = False, motion: bool = False):
+    def __init__(self, channels: int, hidden: int = 32, bone: bool = False):
         super().__init__()
         bones, directed_edges, chord_bones = _ntu_edges()
         parents, children = torch.tensor(bones, dtype=torch.long).T
         sources, targets = torch.tensor(directed_edges, dtype=torch.long).T
         chord_left, chord_right = torch.tensor(chord_bones, dtype=torch.long).T
         self.bone = bone
-        self.motion = motion
         self.bone_states = 2 * len(bones)
         self.register_buffer('bone_parents', parents, persistent=False)
         self.register_buffer('bone_children', children, persistent=False)
@@ -54,7 +53,6 @@ class BoneEdgeResidual(nn.Module):
         self.register_buffer('chord_right', chord_right, persistent=False)
         self.register_buffer('source_mean', _endpoint_mean(sources), persistent=False)
         self.register_buffer('target_mean', _endpoint_mean(targets), persistent=False)
-        self.register_buffer('root_slot', torch.arange(_JOINTS).eq(_ROOT).view(1, 1, _JOINTS, 1), persistent=False)
 
         self.reduce = nn.Linear(channels, hidden)
         self.source_lift = nn.Linear(hidden, hidden, bias=False)
@@ -76,9 +74,7 @@ class BoneEdgeResidual(nn.Module):
             # The feeder stores each child-minus-parent vector at that child's slot.
             forward_bones = coords.index_select(2, self.bone_children)
         else:
-            # Joint positions are root-relative except at J21. Joint velocities use a common reference.
-            if not self.motion:
-                coords = coords.masked_fill(self.root_slot, 0)
+            # These inputs use a common coordinate origin for all joints.
             forward_bones = coords.index_select(2, self.bone_children) - coords.index_select(2, self.bone_parents)
         directed_bones = torch.cat((forward_bones, -forward_bones), dim=2)
         # Subtract vectors arriving at the same hinge to get the oriented chord vector.
